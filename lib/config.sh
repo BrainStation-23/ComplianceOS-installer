@@ -55,6 +55,16 @@ LOGFLARE_RETENTION_DAYS=""
 ENABLE_AZURE_AD="false"
 AZURE_CLIENT_ID=""
 AZURE_TENANT_ID=""
+# Auth email (SMTP). Non-secret only - the SMTP password lives solely in
+# supabase/.env. Without a real provider, ENABLE_EMAIL_AUTOCONFIRM=true lets
+# LAN installs sign up. See lib/smtp.sh.
+ENABLE_SMTP="false"
+ENABLE_EMAIL_AUTOCONFIRM="true"
+SMTP_HOST=""
+SMTP_PORT="587"
+SMTP_USER=""
+SMTP_ADMIN_EMAIL=""
+SMTP_SENDER_NAME="Sentinel Ops"
 # Optional Supabase Auth hardening, all off by default. Non-secret only - the
 # Turnstile secret lives solely in supabase/.env. See lib/hardening.sh.
 AUTH_DISABLE_SIGNUP="false"
