@@ -593,12 +593,13 @@ _ledger_candidates() {
     rows="$(_ledger_rows)" || { log_error "Could not read supabase/releases.json."; return 1; }
 
     : >"${tmp}/origins"
-    local -A listed=()
+    local -A listed=() have=()
     local check_paths=() check_blobs=() check_tags=() bad=0
+    while IFS= read -r version; do [[ -n "$version" ]] && have["$version"]=1; done <"$recorded"
     while IFS=$'\t' read -r tag version file blob; do
         [[ -n "$file" ]] || continue
         listed["$file"]=1
-        grep -qxF -- "$version" "$recorded" && continue
+        [[ -n "${have[$version]:-}" ]] && continue
         if [[ -f "${dir}/${file}" ]]; then
             check_paths+=("supabase/migrations/${file}")
             check_blobs+=("$blob")
