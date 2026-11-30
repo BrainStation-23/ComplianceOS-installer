@@ -519,6 +519,183 @@ _migrations_pending_versions() {
     return 1
 }
 
+# ---------------------------------------------------------------------------
+# Release ledger (#44, app repo sentinel-ops#934/#935)
+#
+# The app ships supabase/releases.json: for each release, the migrations it
+# contained (version, file, git blob SHA). Released migrations are immutable,
+# and once a baseline covers old releases their files leave the checkout and
+# stay reachable through the release tags. The installer therefore applies:
+#
+#   - every ledger version not recorded in schema_migrations: from the
+#     checkout when the file is there (its blob must match the ledger), else
+#     from `git show <tag>:supabase/migrations/<file>` (the blob is checked);
+#   - every checkout file the ledger doesn't list (unreleased work on a
+#     server tracking dev).
+#
+# No ledger (an older checkout, or `branch set` to an old branch): exactly the
+# behaviour before the ledger. Everything is checked before anything is
+# applied.
+# ---------------------------------------------------------------------------
+
+SO_LEDGER_FORMAT=1
+
+_ledger_file() { printf '%s/supabase/releases.json' "$APP_DIR"; }
+
+# 0: the ledger exists and this installer understands it. 1: there is none.
+# 2: it exists but can't be used (message logged).
+_ledger_check() {
+    local file format
+    file="$(_ledger_file)"
+    [[ -f "$file" ]] || return 1
+    if ! format="$(jq -er '.format' "$file" 2>/dev/null)"; then
+        log_error "supabase/releases.json is not valid JSON or has no format; nothing was applied."
+        return 2
+    fi
+    if [[ "$format" != "$SO_LEDGER_FORMAT" ]]; then
+        log_error "supabase/releases.json has format ${format}; this installer understands format ${SO_LEDGER_FORMAT}."
+        log_error "Update the installer first: sudo sentinel-ops self-update. Nothing was applied."
+        return 2
+    fi
+    if jq -e '[.releases[] | select(.baseline != null)] | length > 0' "$file" >/dev/null 2>&1; then
+        log_error "supabase/releases.json records a migration baseline, which this installer cannot apply yet."
+        log_error "Update the installer first: sudo sentinel-ops self-update. Nothing was applied."
+        return 2
+    fi
+    return 0
+}
+
+# One line per released migration, in ledger order: <tag>\t<version>\t<file>\t<blob>
+_ledger_rows() {
+    # tr: jq builds for Windows end lines with CRLF.
+    jq -r '.releases[] | .tag as $t | .migrations[] | [$t, .version, .file, .blob] | @tsv' "$(_ledger_file)" \
+        | tr -d '\r'
+}
+
+# The git blob SHAs of checkout files (paths relative to APP_DIR, one per
+# line on stdin), hashed through .gitattributes like the commit's own blobs.
+_ledger_hash_checkout() {
+    git -C "$APP_DIR" hash-object --stdin-paths
+}
+
+# Build the list of files to consider for migration. Prints one path per line:
+# the checkout's files plus, for ledger versions whose file was retired, a copy
+# taken from the release tag into <tmpdir>. Fails, with the reason logged,
+# before anything is applied: a released file edited in the checkout, a tag
+# that is missing, or a tag whose file doesn't match the ledger.
+#
+#   _ledger_candidates <migrations dir> <tmpdir> <recorded versions file>
+#
+# Writes "<file>\t<origin>" lines to <tmpdir>/origins for the apply log.
+_ledger_candidates() {
+    local dir="$1" tmp="$2" recorded="$3"
+    local rows tag version file blob rel actual
+    rows="$(_ledger_rows)" || { log_error "Could not read supabase/releases.json."; return 1; }
+
+    : >"${tmp}/origins"
+    local -A listed=()
+    local check_paths=() check_blobs=() check_tags=() bad=0
+    while IFS=$'\t' read -r tag version file blob; do
+        [[ -n "$file" ]] || continue
+        listed["$file"]=1
+        grep -qxF -- "$version" "$recorded" && continue
+        if [[ -f "${dir}/${file}" ]]; then
+            check_paths+=("supabase/migrations/${file}")
+            check_blobs+=("$blob")
+            check_tags+=("$tag")
+            printf '%s\tfrom checkout\n' "$file" >>"${tmp}/origins"
+            continue
+        fi
+        # Retired from the checkout: take it from its release tag.
+        rel="supabase/migrations/${file}"
+        if ! git -C "$APP_DIR" rev-parse -q --verify "refs/tags/${tag}^{commit}" >/dev/null 2>&1; then
+            log_error "${file} (release ${tag}) is not in the checkout, and the tag ${tag} is missing."
+            log_error "Fetch the release tags (git -C ${APP_DIR} fetch --tags origin) and run the update again."
+            bad=1; continue
+        fi
+        actual="$(git -C "$APP_DIR" rev-parse -q --verify "${tag}:${rel}" 2>/dev/null)" || actual=""
+        if [[ "$actual" != "$blob" ]]; then
+            log_error "${file} at ${tag} does not match supabase/releases.json (blob ${actual:-missing}, recorded ${blob})."
+            bad=1; continue
+        fi
+        git -C "$APP_DIR" cat-file blob "$actual" >"${tmp}/${file}" || { bad=1; continue; }
+        printf '%s\n' "${tmp}/${file}"
+        printf '%s\tfrom %s\n' "$file" "$tag" >>"${tmp}/origins"
+    done <<<"$rows"
+
+    if (( ${#check_paths[@]} > 0 )); then
+        local hashes i
+        hashes="$(printf '%s\n' "${check_paths[@]}" | _ledger_hash_checkout)" || {
+            log_error "Could not hash the migration files in ${APP_DIR}."; return 1; }
+        mapfile -t hashes <<<"$hashes"
+        for (( i = 0; i < ${#check_paths[@]}; i++ )); do
+            if [[ "${hashes[i]:-}" != "${check_blobs[i]}" ]]; then
+                log_error "$(basename "${check_paths[i]}") was released in ${check_tags[i]} but differs from it in ${APP_DIR}."
+                log_error "Released migrations never change; the checkout was edited by hand. Inspect it with: git -C ${APP_DIR} status"
+                bad=1
+            fi
+        done
+    fi
+    (( bad == 0 )) || { log_error "Nothing was applied."; return 1; }
+
+    # The checkout's files: released ones not yet recorded were checked
+    # above; unreleased ones (not in the ledger) are used as they are.
+    local f base
+    while IFS= read -r f; do
+        base="$(basename "$f")"
+        [[ -n "${listed[$base]:-}" ]] || printf '%s\tunreleased, from checkout\n' "$base" >>"${tmp}/origins"
+        printf '%s\n' "$f"
+    done < <(find "$dir" -maxdepth 1 -name '*.sql' -type f)
+}
+
+# The recorded migration versions, one per line. Fails if they can't be read.
+_migrations_recorded_versions() {
+    local marker="-- end of recorded list --" out attempt
+    for attempt in 1 2 3; do
+        out="$(db_query "SELECT v FROM (SELECT version AS v, 0 AS o FROM supabase_migrations.schema_migrations UNION ALL SELECT '${marker}', 1) x ORDER BY o, v;")" || out=""
+        if [[ "$(tail -n 1 <<<"$out")" == "$marker" ]]; then
+            sed '$d' <<<"$out" | tr -d '\r'
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The database's release, for status and repair check. Never fails a deploy:
+# prints a one-line description, or nothing when there is no ledger.
+#
+#   "release 1.0.0 (+2 unreleased migrations)"
+#   "release 1.0.0, behind: target 1.2.0"
+#   "no release yet; target 1.0.0"
+migrations_release_status() {
+    _ledger_check >/dev/null 2>&1
+    case "$?" in
+        1) return 0 ;;
+        2) printf 'unknown (supabase/releases.json not readable by this installer)'; return 0 ;;
+    esac
+    local recorded
+    recorded="$(_migrations_recorded_versions 2>/dev/null)" || { printf 'unknown (database not readable)'; return 0; }
+    jq -r --arg rec "$recorded" '
+        ($rec | split("\n") | map(select(length > 0))) as $r
+        | ($r | map({(.): true}) | add // {}) as $have
+        | .releases as $rels
+        | ([$rels[] | .migrations[].version] | map({(.): true}) | add // {}) as $released
+        | ($rels | length) as $n
+        | if $n == 0 then "no release recorded in supabase/releases.json yet"
+          else
+            # The release before the first one with a version not recorded.
+            ([range(0; $n) | select(any($rels[.].migrations[]; $have[.version] | not))] | first) as $k
+            | (if $k == null then $n - 1 elif $k == 0 then null else $k - 1 end) as $at
+            | ($r | map(select($released[.] | not)) | length) as $extra
+            | (if $at == null then "no release yet" else "release \($rels[$at].version)" end) as $where
+            | if $at == $n - 1 then
+                $where + (if $extra > 0 then " (+\($extra) unreleased migration\(if $extra == 1 then "" else "s" end))" else "" end)
+              else
+                $where + (if $at == null then "; target " else ", behind: target " end) + $rels[$n - 1].version
+              end
+          end' "$(_ledger_file)" 2>/dev/null | tr -d '\r'
+}
+
 # Apply every pending migration, in filename order.
 #
 # Each migration runs in a single transaction together with the row that
@@ -543,11 +720,53 @@ deploy_migrations() {
     # pending now (#33).
     cron_jobs_resume_paused || true
 
-    local files=() f
-    while IFS= read -r f; do files+=("$f"); done < <(find "$dir" -maxdepth 1 -name '*.sql' -type f | LC_ALL=C sort)
+    local files=() f ledger_rc=0 ledger_tmp=""
+    _ledger_check || ledger_rc=$?
+    (( ledger_rc == 2 )) && return 1
+    if (( ledger_rc == 0 )); then
+        # With a ledger, retired migrations come from their release tags and
+        # released files are checked against their recorded blobs.
+        local recorded
+        recorded="$(mktemp)"
+        if ! _migrations_recorded_versions >"$recorded"; then
+            log_error "Could not read which migrations are recorded. Nothing was applied."
+            rm -f "$recorded"; return 1
+        fi
+        ledger_tmp="$(mktemp -d)"
+        local listing
+        if ! listing="$(_ledger_candidates "$dir" "$ledger_tmp" "$recorded")"; then
+            rm -rf "$recorded" "$ledger_tmp"; return 1
+        fi
+        rm -f "$recorded"
+        while IFS= read -r f; do [[ -n "$f" ]] && files+=("$f"); done < <(
+            # Sorted by file name (the version), wherever the file lives.
+            while IFS= read -r f; do [[ -n "$f" ]] && printf '%s\t%s\n' "$(basename "$f")" "$f"; done <<<"$listing" \
+                | LC_ALL=C sort -t $'\t' -k1,1 | cut -f2-)
+        SO_MIGRATION_ORIGINS="${ledger_tmp}/origins"
+    else
+        while IFS= read -r f; do files+=("$f"); done < <(find "$dir" -maxdepth 1 -name '*.sql' -type f | LC_ALL=C sort)
+    fi
+    local rc=0
+    _deploy_migration_files "${files[@]}" || rc=$?
+    SO_MIGRATION_ORIGINS=""
+    [[ -n "$ledger_tmp" ]] && rm -rf "$ledger_tmp"
+    return "$rc"
+}
 
+# Where each file came from, for the apply log ("<file>\t<origin>" lines);
+# empty without a ledger.
+SO_MIGRATION_ORIGINS=""
+
+_migration_origin() {
+    [[ -n "$SO_MIGRATION_ORIGINS" && -f "$SO_MIGRATION_ORIGINS" ]] || return 0
+    awk -F'\t' -v f="$1" '$1 == f { printf " (%s)", $2; exit }' "$SO_MIGRATION_ORIGINS"
+}
+
+# The pending part of deploy_migrations: the files given, in order.
+_deploy_migration_files() {
+    local files=("$@") f
     if (( ${#files[@]} == 0 )); then
-        log_warn "No migration files found in ${dir}"
+        log_warn "No migration files found in ${APP_DIR}/supabase/migrations"
         return 0
     fi
 
@@ -606,7 +825,7 @@ _apply_pending_migrations() {
         local name
         name="$(_migration_name "$base")"
 
-        log_info "  ${base}"
+        log_info "  ${base}$(_migration_origin "$base")"
         attempt=0; sqlstate=""
         while :; do
             # -f - makes psql prefix each message with the input line, -b
