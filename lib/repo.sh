@@ -239,10 +239,13 @@ repo_update() {
     local before after
     before="$(repo_commit)"
 
+    # --tags: migrations retired from the checkout are read from their release
+    # tags (supabase/releases.json, #44); a plain fetch doesn't reliably bring
+    # tags that aren't on the branch.
     log_info "Fetching latest changes..."
     if ! run_logged "git fetch" env \
             GIT_SSH_COMMAND="$(git_ssh_command)" GIT_TERMINAL_PROMPT=0 \
-            git -C "$APP_DIR" fetch --prune origin; then
+            git -C "$APP_DIR" fetch --prune --tags origin; then
         return 1
     fi
 

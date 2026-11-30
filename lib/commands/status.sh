@@ -60,9 +60,23 @@ _status_supabase() {
     _status_probe "Auth"       supabase_check_auth
     _status_probe "Studio"     supabase_check_studio
     status_line "Migrations" "" "$(migrations_applied_count) applied"
+    _status_release
     storage_status
     supabase_check_postgres && db_tuning_status
     return 0
+}
+
+# The database's release from the app's supabase/releases.json (#44); nothing
+# when the checkout has no ledger.
+_status_release() {
+    local release state=""
+    release="$(migrations_release_status)"
+    [[ -n "$release" ]] || return 0
+    case "$release" in
+        release*behind*|"no release yet"*|unknown*) state="warn" ;;
+        release*) state="ok" ;;
+    esac
+    status_line "Database" "$state" "$release"
 }
 
 _status_logflare() {

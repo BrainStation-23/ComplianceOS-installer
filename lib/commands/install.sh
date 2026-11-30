@@ -216,6 +216,7 @@ _install_summary() {
     status_line "Git commit" "" "$(repo_short_commit)"
     status_line "Image" "" "$(frontend_deployed_image)"
     status_line "Migrations" "" "$(migrations_applied_count) applied"
+    _status_release
     storage_status
 
     if azure_enabled; then

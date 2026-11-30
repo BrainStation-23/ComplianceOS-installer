@@ -90,6 +90,7 @@ _repair_check_database() {
         unsupported) status_line "Restore grant" "warn" "PostgreSQL older than 15; backup restore will fail" ;;
         *)           status_line "Restore grant" "warn" "Could not be checked" ;;
     esac
+    _status_release
 }
 
 _repair_apply() {
