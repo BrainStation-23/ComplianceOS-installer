@@ -23,6 +23,7 @@ _install_supabase_files() {
         azure_apply_config || return 1
         azure_patch_compose || log_warn "Azure AD sign-in was configured but could not be wired into the auth container."
     fi
+    smtp_apply_config || return 1
     hardening_apply_config || return 1
     storage_apply_config || return 1
     db_tuning_apply_config || log_warn "Postgres is not sized for this host; re-run: sentinel-ops repair apply"
@@ -41,6 +42,19 @@ _install_supabase_start() {
         return 1
     fi
     state_set SUPABASE_VERSION "$(supabase_current_version)"
+    return 0
+}
+
+# SMTP / autoconfirm is applied in _install_supabase_files for the first start,
+# but that phase is skipped on a re-run. Re-apply here so a resumed install that
+# answers the email prompts differently recreates auth with the new .env.
+_install_smtp() {
+    local before
+    before="$(_smtp_fingerprint)"
+    smtp_apply_config || return 1
+    if [[ "$before" != "$(_smtp_fingerprint)" ]] && supabase_service_running auth; then
+        _auth_restart "" || return 1
+    fi
     return 0
 }
 
@@ -168,6 +182,7 @@ _install_collect_config() {
 
     logflare_prompt_config
     azure_prompt_config
+    smtp_prompt_config
     hardening_prompt_config
 
     config_save
@@ -207,6 +222,13 @@ _install_summary() {
         section "Azure AD"
         status_line "Status" "ok" "Enabled"
         status_line "Redirect URI" "" "$(_azure_redirect_uri)"
+    fi
+
+    section "Auth email"
+    smtp_status_lines
+    if ! smtp_enabled && [[ "$ENABLE_EMAIL_AUTOCONFIRM" != "true" ]]; then
+        log_warn "Configure mail later with: sentinel-ops smtp enable"
+        log_warn "Or skip confirmation emails: sentinel-ops smtp autoconfirm on"
     fi
 
     section "Auth hardening"
@@ -254,6 +276,10 @@ cmd_install() {
 
     phase_once supabase_files  "Supabase deployment files"   _install_supabase_files  || die "Supabase setup failed."
     phase_once supabase_start  "Starting Supabase"           _install_supabase_start  || die "Supabase did not become healthy."
+
+    phase_begin "Auth email (SMTP)"
+    _install_smtp || die "Could not apply the Auth email configuration."
+    phase_end
 
     phase_begin "Auth hardening"
     _install_auth_hardening || die "Could not apply the auth hardening configuration."

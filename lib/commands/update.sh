@@ -191,6 +191,9 @@ cmd_update_supabase() {
         azure_apply_config  || log_warn "Could not re-apply the Azure AD configuration."
         azure_patch_compose || log_warn "Could not re-wire Azure AD into the refreshed docker-compose.yml."
     fi
+    # Keep the configured mail server / autoconfirm if upstream's .env.example
+    # changes; the password already in .env is left as it is.
+    smtp_apply_config || log_warn "Could not re-apply the Auth email configuration."
     # An upstream .env.example change can reset COMPOSE_FILE, which would
     # silently drop the auth hardening overlay - re-register it.
     hardening_apply_config || log_warn "Could not re-apply the auth hardening configuration."

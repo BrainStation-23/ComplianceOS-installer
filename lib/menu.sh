@@ -21,14 +21,15 @@ _menu_installed() {
     printf ' 10. Offsite/secondary backup (3-2-1)\n'
     printf ' 11. Backup schedule\n'
     printf ' 12. Azure AD sign-in\n'
-    printf ' 13. Auth hardening\n'
-    printf ' 14. Repair supabase/.env (validate and auto-fix)\n'
-    printf ' 15. Update the installer itself\n'
-    printf ' 16. Automatic application updates\n'
-    printf ' 17. Application branch (e.g. switch to dev)\n'
-    printf ' 18. Disk usage and cleanup\n'
-    printf ' 19. Destroy this installation (nuke)\n'
-    printf ' 20. Exit\n\n'
+    printf ' 13. Auth email (SMTP / autoconfirm)\n'
+    printf ' 14. Auth hardening\n'
+    printf ' 15. Repair supabase/.env (validate and auto-fix)\n'
+    printf ' 16. Update the installer itself\n'
+    printf ' 17. Automatic application updates\n'
+    printf ' 18. Application branch (e.g. switch to dev)\n'
+    printf ' 19. Disk usage and cleanup\n'
+    printf ' 20. Destroy this installation (nuke)\n'
+    printf ' 21. Exit\n\n'
     printf 'Select: '
 }
 
@@ -73,21 +74,22 @@ cmd_menu() {
                 10) cmd_remote status   || true ;;
                 11) cmd_schedule status || true ;;
                 12) cmd_azure           || true ;;
-                13) cmd_auth            || true ;;
-                14) cmd_repair check    || true ;;
+                13) cmd_smtp            || true ;;
+                14) cmd_auth            || true ;;
+                15) cmd_repair check    || true ;;
                 # A subshell, so its own lock is let go when it finishes
                 # rather than when the menu does.
-                15) ( cmd_self_update ) || true ;;
-                16) cmd_autoupdate      || true ;;
-                17)
+                16) ( cmd_self_update ) || true ;;
+                17) cmd_autoupdate      || true ;;
+                18)
                     cmd_branch status || true
                     printf '\nSwitch to branch (blank to keep): '
                     IFS= read -r branch_choice || branch_choice=""
                     [[ -n "$branch_choice" ]] && { cmd_branch set "$branch_choice" || true; }
                     ;;
-                18) cmd_disk usage      || true ;;
-                19) cmd_nuke            || true ;;
-                20|q|quit|exit) return 0 ;;
+                19) cmd_disk usage      || true ;;
+                20) cmd_nuke            || true ;;
+                21|q|quit|exit) return 0 ;;
                 *) log_warn "Invalid selection: ${choice}" ;;
             esac
         else
