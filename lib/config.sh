@@ -188,6 +188,8 @@ config_load() {
                API_EXTERNAL_URL SITE_URL APP_PORT APP_BIND APP_IMAGE_NAME \
                APP_CONTAINER_NAME ENABLE_LOGFLARE LOGFLARE_BACKEND LOGFLARE_RETENTION_DAYS \
                ENABLE_AZURE_AD AZURE_CLIENT_ID AZURE_TENANT_ID \
+               ENABLE_SMTP ENABLE_EMAIL_AUTOCONFIRM \
+               SMTP_HOST SMTP_PORT SMTP_USER SMTP_ADMIN_EMAIL SMTP_SENDER_NAME \
                AUTH_DISABLE_SIGNUP AUTH_PASSWORD_POLICY AUTH_PASSWORD_MIN_LENGTH \
                AUTH_HIBP_ENABLED AUTH_HIBP_FAIL_CLOSED AUTH_CAPTCHA_ENABLED \
                TURNSTILE_SITE_KEY AUTH_RATE_LIMIT_HEADER AUTH_RATE_LIMIT_TOKEN \
@@ -253,6 +255,16 @@ config_save() {
         printf 'ENABLE_AZURE_AD=%s\n'       "$ENABLE_AZURE_AD"
         printf 'AZURE_CLIENT_ID=%s\n'       "$AZURE_CLIENT_ID"
         printf 'AZURE_TENANT_ID=%s\n\n'     "$AZURE_TENANT_ID"
+        printf '# Auth email (SMTP). The SMTP password is never written here;\n'
+        printf '# it lives only in supabase/.env. Without SMTP, prefer\n'
+        printf '# ENABLE_EMAIL_AUTOCONFIRM=true for LAN installs.\n'
+        printf 'ENABLE_SMTP=%s\n'                "$ENABLE_SMTP"
+        printf 'ENABLE_EMAIL_AUTOCONFIRM=%s\n'   "$ENABLE_EMAIL_AUTOCONFIRM"
+        printf 'SMTP_HOST=%s\n'                  "$SMTP_HOST"
+        printf 'SMTP_PORT=%s\n'                  "$SMTP_PORT"
+        printf 'SMTP_USER=%s\n'                  "$SMTP_USER"
+        printf 'SMTP_ADMIN_EMAIL=%s\n'           "$SMTP_ADMIN_EMAIL"
+        printf 'SMTP_SENDER_NAME=%s\n\n'         "$SMTP_SENDER_NAME"
         printf '# Auth hardening - see wiki: Auth-Hardening. The Turnstile secret is\n'
         printf '# never written here; it lives only in supabase/.env.\n'
         printf 'AUTH_DISABLE_SIGNUP=%s\n'      "$AUTH_DISABLE_SIGNUP"

@@ -197,6 +197,11 @@ _status_azure() {
     return 0
 }
 
+_status_smtp() {
+    section "Auth email"
+    smtp_status_lines
+}
+
 _status_auth() {
     section "Auth hardening"
     hardening_status
@@ -233,6 +238,7 @@ cmd_status() {
     _status_supabase
     _status_logflare
     _status_azure
+    _status_smtp
     _status_auth
     _status_app
     [[ "$MDM_PROXY_ENABLED" == "true" ]] && _mdm_proxy_status

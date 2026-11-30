@@ -47,11 +47,11 @@ SO_ASSETS_DIR="${SO_ROOT}/assets"
 # alongside the installer.
 SO_SOURCE_DIR="$SO_ROOT"
 
-for _lib in common os prereqs config supabase logflare azure hardening storage container_logs tuning firewall repo frontend mdm_proxy images disk disk_report database backup restic selfinstall repair menu; do
+for _lib in common os prereqs config supabase logflare azure hardening smtp storage container_logs tuning firewall repo frontend mdm_proxy images disk disk_report database backup restic selfinstall repair menu; do
     # shellcheck source=/dev/null
     source "${SO_LIB_DIR}/${_lib}.sh"
 done
-for _lib in install update selfupdate autoupdate status cleanup disk credentials maintenance backup remote schedule nuke network azure auth domain branch repair mdm_proxy logflare; do
+for _lib in install update selfupdate autoupdate status cleanup disk credentials maintenance backup remote schedule nuke network azure auth smtp domain branch repair mdm_proxy logflare; do
     # shellcheck source=/dev/null
     source "${SO_LIB_DIR}/commands/${_lib}.sh"
 done
@@ -123,6 +123,9 @@ Commands:
                           no reinstall) - see wiki: Go-Live-on-a-Domain
   azure [status|enable|disable]
                           Configure Azure AD (Microsoft Entra ID) sign-in
+  smtp [status|enable|disable|autoconfirm on|off]
+                          Outbound SMTP for Auth emails (signup, recovery,
+                          invites), or email autoconfirm without SMTP
   auth [status|enable <feature>|disable <feature>]
                           Optional Supabase Auth hardening (signup,
                           password-policy, hibp, captcha, rate-limit) - see
@@ -237,6 +240,7 @@ main() {
         domain)      cmd_domain "${rest[@]:-status}" ;;
         branch)      cmd_branch "${rest[@]:-status}" ;;
         azure)       cmd_azure "${rest[@]:-status}" ;;
+        smtp)        cmd_smtp "${rest[@]:-status}" ;;
         auth)        cmd_auth "${rest[@]:-status}" ;;
         logflare|analytics) cmd_logflare "${rest[@]:-status}" ;;
         repair)      cmd_repair "${rest[@]:-check}" ;;
