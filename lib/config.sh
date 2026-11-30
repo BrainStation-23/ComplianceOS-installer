@@ -223,6 +223,8 @@ config_load() {
         val="$(env_get "$CONFIG_FILE" "$key" || true)"
         [[ -n "$val" ]] && printf -v "$key" '%s' "$val"
     done
+    # Pre-SMTP-module installs: pick up mail settings from supabase/.env.
+    declare -F smtp_adopt_existing >/dev/null && smtp_adopt_existing
     return 0
 }
 

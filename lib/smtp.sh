@@ -52,38 +52,115 @@ _smtp_fingerprint() {
         "$SMTP_ADMIN_EMAIL" "$SMTP_SENDER_NAME"
 }
 
+_smtp_env_value() { env_get "${SUPABASE_DIR}/.env" "$1" 2>/dev/null || true; }
+
+# The real SMTP password already in supabase/.env, or nothing when .env still
+# holds the upstream placeholder. Offered as the "keep" value at the password
+# prompt, so changing the port does not mean re-typing the secret.
+_smtp_existing_pass() {
+    local pass
+    pass="$(_smtp_env_value SMTP_PASS)"
+    [[ "$pass" == "$_SMTP_PLACEHOLDER_PASS" ]] && pass=""
+    printf '%s' "$pass"
+}
+
+# Installs that predate this module, including any with SMTP hand-edited into
+# supabase/.env, have no ENABLE_SMTP / ENABLE_EMAIL_AUTOCONFIRM recorded in
+# installer.env. Adopt what .env actually holds, so the next apply does not
+# overwrite a working mail setup with placeholders or flip autoconfirm on.
+# Called from config_load; a no-op once installer.env records both keys.
+smtp_adopt_existing() {
+    [[ -n "${SUPABASE_DIR:-}" && -f "${SUPABASE_DIR}/.env" ]] || return 0
+    local recorded="" value host
+    [[ -n "${CONFIG_FILE:-}" && -f "$CONFIG_FILE" ]] && recorded="$CONFIG_FILE"
+
+    if [[ -z "$recorded" ]] || ! grep -q '^ENABLE_EMAIL_AUTOCONFIRM=' "$recorded"; then
+        value="$(_smtp_env_value ENABLE_EMAIL_AUTOCONFIRM)"
+        [[ "$value" == "true" || "$value" == "false" ]] && ENABLE_EMAIL_AUTOCONFIRM="$value"
+    fi
+
+    if [[ -z "$recorded" ]] || ! grep -q '^ENABLE_SMTP=' "$recorded"; then
+        host="$(_smtp_env_value SMTP_HOST)"
+        if [[ -n "$host" && "$host" != "$_SMTP_PLACEHOLDER_HOST" ]]; then
+            ENABLE_SMTP="true"
+            SMTP_HOST="$host"
+            value="$(_smtp_env_value SMTP_PORT)";        [[ -n "$value" ]] && SMTP_PORT="$value"
+            value="$(_smtp_env_value SMTP_USER)";        [[ -n "$value" ]] && SMTP_USER="$value"
+            value="$(_smtp_env_value SMTP_ADMIN_EMAIL)"; [[ -n "$value" ]] && SMTP_ADMIN_EMAIL="$value"
+            value="$(_smtp_env_value SMTP_SENDER_NAME)"; [[ -n "$value" ]] && SMTP_SENDER_NAME="$value"
+        fi
+    fi
+    return 0
+}
+
+# Compose interpolates $ and treats " #" as a comment in unquoted .env values,
+# and operator-chosen passwords (unlike generated secrets) may contain either.
+# Single quotes make Compose take the value literally.
+_smtp_env_literal() {
+    local value="$1"
+    if [[ "$value" =~ ^[A-Za-z0-9._~+/=@:,%^*!?-]*$ ]]; then
+        printf '%s' "$value"
+    else
+        printf "'%s'" "$value"
+    fi
+}
+
+# Prompt for the server details into the SMTP_* globals. A blank password
+# keeps the one already in supabase/.env. Returns 1 (with an error logged)
+# when a required value is missing or unusable.
+_smtp_prompt_server() {
+    prompt_default SMTP_HOST         "SMTP host" "$SMTP_HOST"
+    prompt_default SMTP_PORT         "SMTP port" "${SMTP_PORT:-587}"
+    prompt_default SMTP_USER         "SMTP user" "$SMTP_USER"
+    prompt_secret  SMTP_PASS         "SMTP password / API key" "$(_smtp_existing_pass)"
+    prompt_default SMTP_ADMIN_EMAIL  "From address (SMTP_ADMIN_EMAIL)" "$SMTP_ADMIN_EMAIL"
+    prompt_default SMTP_SENDER_NAME  "Sender display name" "${SMTP_SENDER_NAME:-Sentinel Ops}"
+
+    if [[ -z "$SMTP_HOST" || -z "$SMTP_USER" || -z "$SMTP_PASS" || -z "$SMTP_ADMIN_EMAIL" ]]; then
+        log_error "SMTP host, user, password and from-address are all required."
+        return 1
+    fi
+    if ! [[ "$SMTP_PORT" =~ ^[0-9]+$ ]] || (( SMTP_PORT < 1 || SMTP_PORT > 65535 )); then
+        log_error "SMTP port must be a number between 1 and 65535 (got: ${SMTP_PORT})."
+        return 1
+    fi
+    if [[ "$SMTP_PASS" == *"'"* ]]; then
+        log_error "An SMTP password containing a single quote cannot be stored safely in supabase/.env."
+        return 1
+    fi
+    return 0
+}
+
 smtp_prompt_config() {
     section "Auth email (SMTP)"
 
     printf 'Signup, password recovery and invites need outbound email.\n'
     printf 'Without SMTP, enable autoconfirm so accounts work on a LAN install.\n\n'
 
-    if confirm "Configure a real SMTP server for Auth emails?" n; then
-        ENABLE_SMTP="true"
-        prompt_default SMTP_HOST         "SMTP host" "$SMTP_HOST"
-        prompt_default SMTP_PORT         "SMTP port" "${SMTP_PORT:-587}"
-        prompt_default SMTP_USER         "SMTP user" "$SMTP_USER"
-        prompt_secret  SMTP_PASS         "SMTP password / API key" ""
-        prompt_default SMTP_ADMIN_EMAIL  "From address (SMTP_ADMIN_EMAIL)" "$SMTP_ADMIN_EMAIL"
-        prompt_default SMTP_SENDER_NAME  "Sender display name" "${SMTP_SENDER_NAME:-Sentinel Ops}"
+    # Default every answer to the current state, so a re-run (or -y) keeps a
+    # working configuration instead of replacing it with placeholders.
+    local smtp_default="n" autoconfirm_default="y"
+    smtp_enabled && smtp_default="y"
+    [[ "$ENABLE_EMAIL_AUTOCONFIRM" == "true" ]] || autoconfirm_default="n"
 
-        if [[ -z "$SMTP_HOST" || -z "$SMTP_USER" || -z "$SMTP_PASS" || -z "$SMTP_ADMIN_EMAIL" ]]; then
-            log_warn "SMTP host, user, password or from-address left blank; SMTP will not be enabled."
-            ENABLE_SMTP="false"
-            ENABLE_EMAIL_AUTOCONFIRM="true"
-        else
+    if confirm "Configure a real SMTP server for Auth emails?" "$smtp_default"; then
+        if _smtp_prompt_server; then
+            ENABLE_SMTP="true"
             # Real mail path: require confirmation emails again.
             ENABLE_EMAIL_AUTOCONFIRM="false"
+            return 0
         fi
+        log_warn "SMTP will not be enabled; configure it later with: sentinel-ops smtp enable"
+        autoconfirm_default="y"
+    fi
+
+    ENABLE_SMTP="false"
+    if confirm "Enable email autoconfirm (skip confirmation emails)?" "$autoconfirm_default"; then
+        ENABLE_EMAIL_AUTOCONFIRM="true"
     else
-        ENABLE_SMTP="false"
-        if confirm "Enable email autoconfirm (skip confirmation emails)?" y; then
-            ENABLE_EMAIL_AUTOCONFIRM="true"
-        else
-            ENABLE_EMAIL_AUTOCONFIRM="false"
-            log_warn "Autoconfirm is off and SMTP is not configured."
-            log_warn "Signup/recovery will fail until you run: sentinel-ops smtp enable"
-        fi
+        ENABLE_EMAIL_AUTOCONFIRM="false"
+        log_warn "Autoconfirm is off and SMTP is not configured."
+        log_warn "Signup/recovery will fail until you run: sentinel-ops smtp enable"
     fi
     return 0
 }
@@ -105,7 +182,7 @@ smtp_apply_config() {
         [[ -n "$SMTP_HOST" ]]        && env_set "$env_file" SMTP_HOST "$SMTP_HOST"
         [[ -n "$SMTP_PORT" ]]        && env_set "$env_file" SMTP_PORT "$SMTP_PORT"
         [[ -n "$SMTP_USER" ]]        && env_set "$env_file" SMTP_USER "$SMTP_USER"
-        [[ -n "$SMTP_PASS" ]]        && env_set "$env_file" SMTP_PASS "$SMTP_PASS"
+        [[ -n "$SMTP_PASS" ]]        && env_set "$env_file" SMTP_PASS "$(_smtp_env_literal "$SMTP_PASS")"
         [[ -n "$SMTP_ADMIN_EMAIL" ]] && env_set "$env_file" SMTP_ADMIN_EMAIL "$SMTP_ADMIN_EMAIL"
         [[ -n "$SMTP_SENDER_NAME" ]] && env_set "$env_file" SMTP_SENDER_NAME "$SMTP_SENDER_NAME"
         log_ok "SMTP configuration applied (autoconfirm=${ENABLE_EMAIL_AUTOCONFIRM})"

@@ -8,39 +8,21 @@ _smtp_status() {
     return 0
 }
 
-_smtp_restart_auth() {
-    log_info "Recreating the auth service so it reloads supabase/.env..."
-    if run_logged "restart auth" bash -c "$(_supabase_compose_cmd) up -d --force-recreate auth"; then
-        wait_for 60 5 supabase_check_auth && log_ok "Auth service healthy" \
-            || log_warn "Auth did not answer its health check after restarting; check: sentinel-ops logs supabase"
-    else
-        log_error "Could not recreate the auth service."
-        return 1
-    fi
-    return 0
-}
-
 _smtp_enable() {
-    # Force the SMTP path in the prompt (operator asked for enable).
     section "Auth email (SMTP)"
-    printf 'Signup, password recovery and invites need outbound email.\n\n'
-    ENABLE_SMTP="true"
-    prompt_default SMTP_HOST         "SMTP host" "$SMTP_HOST"
-    prompt_default SMTP_PORT         "SMTP port" "${SMTP_PORT:-587}"
-    prompt_default SMTP_USER         "SMTP user" "$SMTP_USER"
-    prompt_secret  SMTP_PASS         "SMTP password / API key" ""
-    prompt_default SMTP_ADMIN_EMAIL  "From address (SMTP_ADMIN_EMAIL)" "$SMTP_ADMIN_EMAIL"
-    prompt_default SMTP_SENDER_NAME  "Sender display name" "${SMTP_SENDER_NAME:-Sentinel Ops}"
-
-    if [[ -z "$SMTP_HOST" || -z "$SMTP_USER" || -z "$SMTP_PASS" || -z "$SMTP_ADMIN_EMAIL" ]]; then
-        log_error "SMTP host, user, password and from-address are all required."
-        return 1
+    printf 'Signup, password recovery and invites need outbound email.\n'
+    if [[ -n "$(_smtp_existing_pass)" ]]; then
+        printf 'Leave the password blank to keep the one already configured.\n'
     fi
+    printf '\n'
+
+    _smtp_prompt_server || return 1
+    ENABLE_SMTP="true"
     ENABLE_EMAIL_AUTOCONFIRM="false"
 
     config_save
     smtp_apply_config || die "Could not write the SMTP configuration."
-    _smtp_restart_auth || return 1
+    _auth_restart "" || return 1
 
     printf '\n'
     log_ok "SMTP enabled for Auth emails."
@@ -58,7 +40,7 @@ _smtp_disable() {
     fi
     config_save
     smtp_apply_config || die "Could not update the email configuration."
-    _smtp_restart_auth || return 1
+    _auth_restart "" || return 1
     log_ok "Real SMTP disabled."
     _smtp_status
     return 0
@@ -83,7 +65,7 @@ _smtp_autoconfirm() {
     esac
     config_save
     smtp_apply_config || die "Could not update ENABLE_EMAIL_AUTOCONFIRM."
-    _smtp_restart_auth || return 1
+    _auth_restart "" || return 1
     log_ok "Email autoconfirm is now ${ENABLE_EMAIL_AUTOCONFIRM}."
     return 0
 }
