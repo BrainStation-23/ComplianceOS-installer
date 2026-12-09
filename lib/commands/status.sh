@@ -77,6 +77,11 @@ _status_release() {
         release*) state="ok" ;;
     esac
     status_line "Database" "$state" "$release"
+    # A baseline's fingerprint didn't match when it was recorded (#45).
+    local differs="" lines=""
+    [[ -f "$(_schema_differs_file)" ]] && IFS=$'\t' read -r differs lines <"$(_schema_differs_file)"
+    [[ -n "$differs" ]] && status_line "Schema" "warn" "differs from release ${differs} (lines in ${lines})"
+    return 0
 }
 
 _status_logflare() {
