@@ -600,7 +600,7 @@ def satisfied($r): . as $l
 #
 #   _ledger_plan <recorded versions file> <1 if the database is empty>
 _ledger_plan() {
-    jq -r --rawfile rec "$1" --arg fresh "$2" "${SO_LEDGER_JQ_DEFS}"'
+    jq -r --arg rec "$(cat "$1")" --arg fresh "$2" "${SO_LEDGER_JQ_DEFS}"'
         recorded_set as $r
         | baselines as $bs
         | satisfied($r) as $have
