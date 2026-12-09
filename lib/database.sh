@@ -557,12 +557,74 @@ _ledger_check() {
         log_error "Update the installer first: sudo sentinel-ops self-update. Nothing was applied."
         return 2
     fi
-    if jq -e '[.releases[] | select(.baseline != null)] | length > 0' "$file" >/dev/null 2>&1; then
-        log_error "supabase/releases.json records a migration baseline, which this installer cannot apply yet."
-        log_error "Update the installer first: sudo sentinel-ops self-update. Nothing was applied."
-        return 2
-    fi
     return 0
+}
+
+# Baselines (#45, app repo sentinel-ops#936). A release entry's `baseline`
+# ({file, version, covers_through, fingerprint}) is one migration that builds
+# what every migration up to release `covers_through` builds; its version sorts
+# right after the last of them. Versions a recorded baseline covers count as
+# recorded. Then, for each baseline not recorded:
+#
+#   - fresh database (no table in public, no ledger version recorded): the
+#     newest baseline runs as a file and the versions it covers are skipped,
+#     so nothing is read from tags;
+#   - otherwise it is adopted at its place in version order, after the covered
+#     versions still missing were applied: its row is recorded without running
+#     its SQL. Before that, supabase/baselines/fingerprint.sql (from the tag of
+#     the release that recorded the baseline) is compared with the recorded
+#     fingerprint, but only when no later migration is recorded: the
+#     fingerprint describes the schema of release `covers_through` exactly. A
+#     mismatch warns and doesn't block (recording a row can't cause drift).
+#
+# Covered rows are never deleted: a rollback to an older image must still find
+# every version it knows.
+SO_LEDGER_JQ_DEFS='
+def recorded_set: $rec | split("\n") | map(select(length > 0)) | map({(.): true}) | add // {};
+def baselines: . as $l
+  | [range(0; $l.releases | length) as $j | $l.releases[$j] | select(.baseline != null)
+     | .baseline + {tag, k: ([range(0; $l.releases | length)
+                              | select($l.releases[.].version == $l.releases[$j].baseline.covers_through)] | first)}];
+def covered($b): . as $l
+  | if $b.k == null then [] else [range(0; $b.k + 1) | $l.releases[.] | (.migrations[].version), (.baseline // empty | .version)] end;
+def satisfied($r): . as $l
+  | (($r | keys) + [baselines[] | select($r[.version]) | . as $b | $l | covered($b)[]]) | map({(.): true}) | add // {};
+'
+
+# The plan for the baselines, one tab-separated line each:
+#   error    <message>
+#   baseline <file>                       every baseline file the ledger names
+#   have     <version>                    recorded, or covered by a baseline
+#   fresh    <file> <version>             run this baseline as a file
+#   adopt    <file> <version> <tag> <covers_through> <fingerprint or empty>
+#
+#   _ledger_plan <recorded versions file> <1 if the database is empty>
+_ledger_plan() {
+    jq -r --rawfile rec "$1" --arg fresh "$2" "${SO_LEDGER_JQ_DEFS}"'
+        recorded_set as $r
+        | baselines as $bs
+        | satisfied($r) as $have
+        | ([.releases[] | (.migrations[].version), (.baseline // empty | .version)] | all($r[.] | not)) as $none
+        | ($fresh == "1" and ($bs | length) > 0 and $none) as $isfresh
+        | ($r | keys) as $rk
+        | ($bs[] | select(.k == null)
+            | "error\tThe baseline \(.file) (\(.tag)) covers release \(.covers_through), which supabase/releases.json does not list."),
+          ($bs[] | "baseline\t\(.file)"),
+          ($have | keys[] | "have\t\(.)"),
+          (if $isfresh then
+              $bs[-1] as $n | "fresh\t\($n.file)\t\($n.version)", (covered($n)[] | "have\t\(.)")
+           else
+              $bs[] | select($have[.version] | not) | . as $b
+              | "adopt\t\(.file)\t\(.version)\t\(.tag)\t\(.covers_through)\t\(if any($rk[]; . > $b.version) then "" else .fingerprint end)"
+           end)' "$(_ledger_file)" | tr -d '\r'
+}
+
+# 0 when the database has no table in public (a fresh install). Unreadable
+# counts as not empty: the baseline then isn't run, and nothing is lost.
+_db_is_empty() {
+    local n
+    n="$(db_query "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public';")" || return 1
+    [[ "$(tr -d '\r' <<<"$n")" == "0" ]]
 }
 
 # One line per released migration, in ledger order: <tag>\t<version>\t<file>\t<blob>
@@ -584,18 +646,45 @@ _ledger_hash_checkout() {
 # before anything is applied: a released file edited in the checkout, a tag
 # that is missing, or a tag whose file doesn't match the ledger.
 #
-#   _ledger_candidates <migrations dir> <tmpdir> <recorded versions file>
+#   _ledger_candidates <migrations dir> <tmpdir> <recorded versions file> <1 if the database is empty>
 #
-# Writes "<file>\t<origin>" lines to <tmpdir>/origins for the apply log.
+# Writes "<file>\t<origin>" lines to <tmpdir>/origins for the apply log, and
+# the baselines to record without running them to <tmpdir>/adopt
+# ("<file>\t<version>\t<tag>\t<covers_through>\t<fingerprint>").
 _ledger_candidates() {
-    local dir="$1" tmp="$2" recorded="$3"
-    local rows tag version file blob rel actual
+    local dir="$1" tmp="$2" recorded="$3" empty="${4:-0}"
+    local rows plan tag version file blob rel actual
     rows="$(_ledger_rows)" || { log_error "Could not read supabase/releases.json."; return 1; }
+    plan="$(_ledger_plan "$recorded" "$empty")" || { log_error "Could not read the baselines in supabase/releases.json."; return 1; }
 
-    : >"${tmp}/origins"
-    local -A listed=() have=()
+    : >"${tmp}/origins"; : >"${tmp}/adopt"
+    local -A listed=() have=() is_baseline=()
     local check_paths=() check_blobs=() check_tags=() bad=0
-    while IFS= read -r version; do [[ -n "$version" ]] && have["$version"]=1; done <"$recorded"
+    local kind a b c d e
+    while IFS=$'\t' read -r kind a b c d e; do
+        case "$kind" in
+            error) log_error "$a"; bad=1 ;;
+            baseline) listed["$a"]=1; is_baseline["$a"]=1 ;;
+            have) have["$a"]=1 ;;
+            fresh)
+                if [[ -f "${dir}/${a}" ]]; then
+                    printf '%s\n' "${dir}/${a}"
+                    printf '%s\tbaseline, on an empty database\n' "$a" >>"${tmp}/origins"
+                else
+                    log_error "The baseline ${a} is not in the checkout; a fresh database is built from it."
+                    bad=1
+                fi
+                ;;
+            adopt)
+                # Only its version and name are needed: retired baselines are
+                # stood in for by an empty file of the same name.
+                if [[ -f "${dir}/${a}" ]]; then printf '%s\n' "${dir}/${a}"; else : >"${tmp}/${a}"; printf '%s\n' "${tmp}/${a}"; fi
+                printf '%s\t%s\t%s\t%s\t%s\n' "$a" "$b" "$c" "$d" "$e" >>"${tmp}/adopt"
+                printf '%s\tbaseline of release %s, recorded without running it\n' "$a" "$d" >>"${tmp}/origins"
+                ;;
+        esac
+    done <<<"$plan"
+
     while IFS=$'\t' read -r tag version file blob; do
         [[ -n "$file" ]] || continue
         listed["$file"]=1
@@ -644,6 +733,8 @@ _ledger_candidates() {
     local f base
     while IFS= read -r f; do
         base="$(basename "$f")"
+        # Baselines were listed above when this database needs them.
+        [[ -n "${is_baseline[$base]:-}" ]] && continue
         [[ -n "${listed[$base]:-}" ]] || printf '%s\tunreleased, from checkout\n' "$base" >>"${tmp}/origins"
         printf '%s\n' "$f"
     done < <(find "$dir" -maxdepth 1 -name '*.sql' -type f)
@@ -676,11 +767,13 @@ migrations_release_status() {
     esac
     local recorded
     recorded="$(_migrations_recorded_versions 2>/dev/null)" || { printf 'unknown (database not readable)'; return 0; }
-    jq -r --arg rec "$recorded" '
+    # Versions a recorded baseline covers count as recorded (a server built
+    # from the baseline has only its row), and a baseline's own as released.
+    jq -r --arg rec "$recorded" "${SO_LEDGER_JQ_DEFS}"'
         ($rec | split("\n") | map(select(length > 0))) as $r
-        | ($r | map({(.): true}) | add // {}) as $have
+        | satisfied(recorded_set) as $have
         | .releases as $rels
-        | ([$rels[] | .migrations[].version] | map({(.): true}) | add // {}) as $released
+        | ([$rels[] | (.migrations[].version), (.baseline // empty | .version)] | map({(.): true}) | add // {}) as $released
         | ($rels | length) as $n
         | if $n == 0 then "no release recorded in supabase/releases.json yet"
           else
@@ -734,8 +827,9 @@ deploy_migrations() {
             rm -f "$recorded"; return 1
         fi
         ledger_tmp="$(mktemp -d)"
-        local listing
-        if ! listing="$(_ledger_candidates "$dir" "$ledger_tmp" "$recorded")"; then
+        local listing empty=0
+        _db_is_empty && empty=1
+        if ! listing="$(_ledger_candidates "$dir" "$ledger_tmp" "$recorded" "$empty")"; then
             rm -rf "$recorded" "$ledger_tmp"; return 1
         fi
         rm -f "$recorded"
@@ -744,12 +838,13 @@ deploy_migrations() {
             while IFS= read -r f; do [[ -n "$f" ]] && printf '%s\t%s\n' "$(basename "$f")" "$f"; done <<<"$listing" \
                 | LC_ALL=C sort -t $'\t' -k1,1 | cut -f2-)
         SO_MIGRATION_ORIGINS="${ledger_tmp}/origins"
+        SO_MIGRATION_ADOPT="${ledger_tmp}/adopt"
     else
         while IFS= read -r f; do files+=("$f"); done < <(find "$dir" -maxdepth 1 -name '*.sql' -type f | LC_ALL=C sort)
     fi
     local rc=0
     _deploy_migration_files "${files[@]}" || rc=$?
-    SO_MIGRATION_ORIGINS=""
+    SO_MIGRATION_ORIGINS=""; SO_MIGRATION_ADOPT=""
     [[ -n "$ledger_tmp" ]] && rm -rf "$ledger_tmp"
     return "$rc"
 }
@@ -761,6 +856,76 @@ SO_MIGRATION_ORIGINS=""
 _migration_origin() {
     [[ -n "$SO_MIGRATION_ORIGINS" && -f "$SO_MIGRATION_ORIGINS" ]] || return 0
     awk -F'\t' -v f="$1" '$1 == f { printf " (%s)", $2; exit }' "$SO_MIGRATION_ORIGINS"
+}
+
+# Baselines to record without running them ("<file>\t<version>\t<tag>\t
+# <covers_through>\t<fingerprint>" lines); empty without a ledger.
+SO_MIGRATION_ADOPT=""
+
+# Written when a baseline's fingerprint didn't match: "<release>\t<lines file>".
+# status and repair check show it; a later match removes it.
+_schema_differs_file() { printf '%s/schema-differs' "${STATE_DIR:-${INSTALL_DIR:-/opt/sentinel-ops}/.state}"; }
+
+# The adopt line for a file, or nothing.
+_migration_adopt_row() {
+    [[ -n "$SO_MIGRATION_ADOPT" && -f "$SO_MIGRATION_ADOPT" ]] || return 0
+    awk -F'\t' -v f="$1" '$1 == f { print; exit }' "$SO_MIGRATION_ADOPT"
+}
+
+# Compare the schema with a baseline's recorded fingerprint. Never fails:
+# warns, and keeps the lines for a diff against a build of the release.
+#
+#   _baseline_compare <version> <tag> <covers_through> <fingerprint>
+_baseline_compare() {
+    local version="$1" tag="$2" release="$3" want="$4" sql lines got state
+    if [[ -z "$want" ]]; then
+        log_info "  Fingerprint not compared: this database already has migrations newer than release ${release}."
+        return 0
+    fi
+    # The fingerprint was taken with the release's own fingerprint.sql.
+    sql="$(git -C "$APP_DIR" show "${tag}:supabase/baselines/fingerprint.sql" 2>/dev/null)" \
+        || sql="$(cat "${APP_DIR}/supabase/baselines/fingerprint.sql" 2>/dev/null)" || sql=""
+    if [[ -z "$sql" ]]; then
+        log_warn "  Fingerprint not compared: supabase/baselines/fingerprint.sql is in neither ${tag} nor the checkout."
+        return 0
+    fi
+    lines="$(mktemp)"
+    if ! db_psql -X -q -At <<<"$sql" >"$lines" 2>>"${SO_LOG_FILE:-/dev/null}"; then
+        log_warn "  Fingerprint not compared: running fingerprint.sql failed (see ${SO_LOG_FILE:-the log})."
+        rm -f "$lines"; return 0
+    fi
+    got="sha256:$(sha256sum <"$lines" | cut -d' ' -f1)"
+    state="$(_schema_differs_file)"
+    if [[ "$got" == "$want" ]]; then
+        log_ok "  Schema matches release ${release} (fingerprint ${want:7:12})"
+        rm -f "$lines" "$state"
+        return 0
+    fi
+    local keep
+    keep="$(dirname "$state")/schema-${release}.lines"
+    mkdir -p "$(dirname "$state")" 2>/dev/null
+    mv "$lines" "$keep" 2>/dev/null || keep="$lines"
+    printf '%s\t%s\n' "$release" "$keep" >"$state" 2>/dev/null
+    log_warn "  The schema differs from release ${release}: fingerprint ${got:7:12}, recorded ${want:7:12}."
+    log_warn "  It differed before this update: recording the baseline changes no schema. Recorded anyway."
+    log_warn "  The schema's lines are in ${keep}; diff them with the output of supabase/baselines/fingerprint.sql on a fresh install of ${release}."
+    _log_to_file "[WARN] schema differs from release ${release}: got ${got}, recorded ${want}, lines in ${keep}"
+    return 0
+}
+
+# Record a baseline without running it, on a database that already has what it
+# builds. One transaction; an existing row is left alone.
+#
+#   _migration_adopt <file> <version> <name>
+_migration_adopt() {
+    local base="$1" version="$2" name="$3" row tag release fingerprint
+    row="$(_migration_adopt_row "$base")"
+    IFS=$'\t' read -r _ _ tag release fingerprint <<<"$row"
+    _baseline_compare "$version" "$tag" "$release" "$fingerprint"
+    printf "INSERT INTO supabase_migrations.schema_migrations (version, name, statements) VALUES ('%s', '%s', '{}') ON CONFLICT (version) DO NOTHING;\n" \
+        "$(_sql_quote "$version")" "$(_sql_quote "$name")" \
+        | db_psql --single-transaction -q 2>&1 >/dev/null | tee -a "${SO_LOG_FILE:-/dev/null}" | sed 's/^/        /' >&2
+    return "${PIPESTATUS[1]}"
 }
 
 # The pending part of deploy_migrations: the files given, in order.
@@ -827,6 +992,14 @@ _apply_pending_migrations() {
         name="$(_migration_name "$base")"
 
         log_info "  ${base}$(_migration_origin "$base")"
+        if [[ -n "$(_migration_adopt_row "$base")" ]]; then
+            if ! _migration_adopt "$base" "$version" "$name"; then
+                log_error "Could not record the baseline ${base}. Applied before the failure: ${count} migration(s)."
+                rm -f "$out"; return 1
+            fi
+            count=$(( count + 1 ))
+            continue
+        fi
         attempt=0; sqlstate=""
         while :; do
             # -f - makes psql prefix each message with the input line, -b
