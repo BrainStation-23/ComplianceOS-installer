@@ -18,6 +18,32 @@ written as a playbook:
 
 On a server, `sentinel-ops --help` lists every command.
 
+## Demo servers
+
+A demo or QA server can be filled with the application's demo data: fake
+people, devices, alerts and history, with no agents enrolled.
+
+```bash
+sudo sentinel-ops seed demo                      # 25 devices
+sudo sentinel-ops seed demo --devices 500 --admin-email you@example.com
+curl -fsSL .../install.sh | sudo bash -s -- --with-demo-data   # a fresh install, seeded
+```
+
+- It only ever runs when asked. `install`, `update`, `auto-update` and
+  `repair` never seed.
+- It refuses unless every migration is applied, and the database refuses (and
+  changes nothing) once any real user or agent exists.
+- `seed demo` asks you to type the server's hostname. `--yes` skips that only
+  when there is no terminal.
+- It prints a random password once, for `admin@sentinel.local` (or
+  `--admin-email`), `operator@sentinel.local` and `viewer@sentinel.local`. The
+  password is not stored anywhere.
+- The seeded devices are fake and can't authenticate as agents.
+- Seeded data can't be removed. To get a clean server, rebuild it.
+  `sentinel-ops status` shows that a server holds demo data.
+
+The seed itself (`supabase/seeds/demo/`) belongs to the application repository.
+
 ## Contributing
 
 ```bash

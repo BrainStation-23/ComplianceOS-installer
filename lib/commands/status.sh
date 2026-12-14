@@ -124,6 +124,7 @@ _status_app() {
     status_line "Git branch" "" "$(state_get APP_BRANCH "$APP_BRANCH")"
     status_line "Git commit" "" "$(repo_short_commit)"
     status_line "Image" "" "$(state_get APP_IMAGE 'none')"
+    seed_demo_status_line
     if [[ "$AUTO_UPDATE_ENABLED" == "true" ]]; then
         status_line "Auto-update" "ok" "$(state_get AUTO_UPDATE_LAST_RESULT 'enabled, not run yet') - see: sentinel-ops auto-update status"
     else

@@ -51,7 +51,7 @@ for _lib in common os prereqs config supabase logflare azure hardening smtp stor
     # shellcheck source=/dev/null
     source "${SO_LIB_DIR}/${_lib}.sh"
 done
-for _lib in install update selfupdate autoupdate status cleanup disk credentials maintenance backup remote schedule nuke network azure auth smtp domain branch repair mdm_proxy logflare; do
+for _lib in install update selfupdate autoupdate status cleanup disk credentials maintenance backup remote schedule nuke network azure auth smtp domain branch repair mdm_proxy logflare seed; do
     # shellcheck source=/dev/null
     source "${SO_LIB_DIR}/commands/${_lib}.sh"
 done
@@ -77,7 +77,10 @@ Sentinel Ops installer and deployment manager
 Usage: sentinel-ops [options] <command> [arguments]
 
 Commands:
-  install                 Install Sentinel Ops on this server
+  install [--with-demo-data]
+                          Install Sentinel Ops on this server; with
+                          --with-demo-data, a fresh install is filled with
+                          demo data (seed demo) instead of a first sign-up
   update [app]            Update the application (default target)
   update supabase         Update Supabase only
   update all              Update Supabase and then the application
@@ -152,6 +155,10 @@ Commands:
                           --cloudflare: Let's Encrypt through Cloudflare DNS,
                           issued and renewed here (token: CLOUDFLARE_API_TOKEN
                           or asked) - see wiki: Windows-MDM
+  seed demo [--devices N] [--admin-email E] [--yes]
+                          Fill a demo or QA server (no real users or agents)
+                          with the app's fake users, devices and alerts.
+                          Never runs on install, update or repair
   nuke [--keep-*]         Destroy this installation (containers, volumes,
                           database and files) so a fresh install can be tested
   version                 Print the installer version
@@ -222,7 +229,7 @@ main() {
 
     case "$cmd" in
         menu)        cmd_menu ;;
-        install)     cmd_install ;;
+        install)     cmd_install "${rest[@]:-}" ;;
         update)      cmd_update "${rest[@]:-app}" ;;
         self-update|selfupdate) cmd_self_update "${rest[@]:-apply}" ;;
         auto-update|autoupdate) cmd_autoupdate "${rest[@]:-status}" ;;
@@ -246,6 +253,7 @@ main() {
         repair)      cmd_repair "${rest[@]:-check}" ;;
         mdm-proxy)   cmd_mdm_proxy "${rest[@]:-status}" ;;
         nuke)        cmd_nuke "${rest[@]:-}" ;;
+        seed)        cmd_seed "${rest[@]:-}" ;;
         version|--version) printf 'sentinel-ops %s\n' "$SO_INSTALLER_VERSION" ;;
         help)        usage ;;
         *)

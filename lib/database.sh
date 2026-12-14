@@ -1071,6 +1071,30 @@ migrations_applied_count() {
     db_query "SELECT count(*) FROM supabase_migrations.schema_migrations;" 2>/dev/null || printf '?'
 }
 
+# The versions deploy_migrations would still apply, one per line; nothing when
+# the schema is current. Fails when the database can't be read. Checkout files,
+# plus with a ledger every released version and baseline, minus what is
+# recorded or covered by a recorded baseline: a count of rows against files
+# would be wrong on a server built from a baseline.
+migrations_pending() {
+    local dir="${APP_DIR}/supabase/migrations" recorded want have ledger_rc=0 rec_file f
+    recorded="$(_migrations_recorded_versions)" || return 1
+    want="$(find "$dir" -maxdepth 1 -name '*.sql' -type f 2>/dev/null \
+            | while IFS= read -r f; do _migration_version "$(basename "$f")"; printf '\n'; done)"
+    _ledger_check >/dev/null 2>&1 || ledger_rc=$?
+    (( ledger_rc == 2 )) && return 1
+    if (( ledger_rc == 0 )); then
+        want+=$'\n'"$(jq -r '.releases[] | (.migrations[].version), (.baseline // empty | .version)' "$(_ledger_file)" | tr -d '\r')"
+        rec_file="$(mktemp)"
+        printf '%s\n' "$recorded" >"$rec_file"
+        have="$(_ledger_plan "$rec_file" 0 | awk -F'\t' '$1 == "have" { print $2 }')" || { rm -f "$rec_file"; return 1; }
+        rm -f "$rec_file"
+    else
+        have="$recorded"
+    fi
+    LC_ALL=C comm -23 <(grep . <<<"$want" | LC_ALL=C sort -u) <(grep . <<<"$have" | LC_ALL=C sort -u)
+}
+
 # ---------------------------------------------------------------------------
 # Edge functions
 #
