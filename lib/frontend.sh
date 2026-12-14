@@ -119,6 +119,16 @@ frontend_provision_build_files() {
 frontend_image_tag()  { printf '%s:%s' "$APP_IMAGE_NAME" "$(repo_short_commit)"; }
 frontend_image_latest() { printf '%s:latest' "$APP_IMAGE_NAME"; }
 
+# The release the checkout is on, for the app's Settings -> System page and
+# /api/health (#50): `v1.1.0` on a release tag, `v1.1.0-12-gabc1234` after it,
+# a bare SHA with no tags. Without it the bundle falls back to 0.0.0-dev,
+# because .git is not in the build context. No --dirty: the provisioned
+# .dockerignore would mark every build dirty. Prints nothing if describe
+# fails, and the app then falls back as before.
+frontend_app_version() {
+    app_git describe --tags --match 'v*' --always 2>/dev/null || true
+}
+
 # Every build carries this label, so cleanup can find this installer's own
 # untagged builds without touching anyone else's (lib/images.sh). It is set on
 # the command line rather than in the Dockerfile, because the repository's own
@@ -166,20 +176,26 @@ frontend_registry_preflight() {
 # brief, and a failed auto-update holds its commit until the branch moves on.
 # Any other failure is a real build error and is not retried.
 frontend_build_image() {
-    local tag latest attempt=1 attempts=3
+    local tag latest attempt=1 attempts=3 version commit build_date
     local delay="${SO_BUILD_RETRY_DELAY:-15}"
     tag="$(frontend_image_tag)"
     latest="$(frontend_image_latest)"
+    version="$(frontend_app_version)"
+    commit="$(repo_short_commit)"
+    build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
     frontend_provision_build_files || return 1
     frontend_registry_preflight || return 1
 
-    log_info "Building Docker image ${tag}..."
+    log_info "Building Docker image ${tag} (version ${version:-unknown})..."
     # Supabase URLs and keys are not build-time inputs: the app reads them from
     # process.env at runtime via /runtime-config.js, and frontend_run_container
     # passes them as container env vars. See frontend_run_container below.
     while ! run_logged "docker build" docker build \
             --build-arg "APP_PORT=${APP_PORT}" \
+            --build-arg "APP_VERSION=${version}" \
+            --build-arg "APP_COMMIT=${commit}" \
+            --build-arg "APP_BUILD_DATE=${build_date}" \
             --label "$APP_IMAGE_LABEL" \
             -t "$tag" -t "$latest" \
             -f "${APP_DIR}/Dockerfile" \
