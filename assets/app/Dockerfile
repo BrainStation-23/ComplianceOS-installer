@@ -80,6 +80,16 @@ ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL \
 ENV NITRO_PRESET=node-server \
     SERVER_PRESET=node-server
 
+# The release this image is built from, baked into the bundle for the app's
+# Settings -> System page and /api/health. The installer passes them (#50);
+# empty values make the app fall back to its development-build defaults.
+ARG APP_VERSION
+ARG APP_COMMIT
+ARG APP_BUILD_DATE
+ENV APP_VERSION=$APP_VERSION \
+    APP_COMMIT=$APP_COMMIT \
+    APP_BUILD_DATE=$APP_BUILD_DATE
+
 RUN ["node", "-e", "const fs=require('fs');let hit=false;for(const f of ['vite.config.ts','vite.config.js','vite.config.mts','vite.config.mjs']){if(!fs.existsSync(f))continue;const s=fs.readFileSync(f,'utf8');const n=s.replace(/(preset\\s*:\\s*)(\"[^\"]*\"|'[^']*')/g,(m,p1)=>p1+'\"node-server\"');if(n!==s){fs.writeFileSync(f,n);hit=true;console.log('==> pinned Nitro preset to node-server in '+f);}}if(!hit)console.log('==> no explicit Nitro preset found; relying on NITRO_PRESET');"]
 
 RUN set -eu; \
