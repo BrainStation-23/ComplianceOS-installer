@@ -246,7 +246,24 @@ _install_summary() {
 
 # --- entry point -----------------------------------------------------------
 
+# install [--with-demo-data]
+#
+# --with-demo-data seeds a fresh install with the app's demo data (#31) after
+# migrations, functions and the frontend are up: the seeded super administrator
+# takes the place of the first sign-up. The flag is the operator's
+# confirmation, so the hostname isn't asked. It is ignored when an earlier
+# install completed here (a reinstall or a resumed repair), and never offered
+# by the menu.
 cmd_install() {
+    local with_demo=false arg
+    for arg in "$@"; do
+        case "$arg" in
+            "") ;;
+            --with-demo-data) with_demo=true ;;
+            *) log_error "Unknown install option: ${arg}"; return 2 ;;
+        esac
+    done
+
     require_root install
 
     banner "Sentinel Ops Installer"
@@ -264,6 +281,15 @@ cmd_install() {
     phase_begin "Installing the sentinel-ops command"
     selfinstall || die "Could not install the sentinel-ops command."
     phase_end
+
+    # Fresh: no earlier install got as far as the frontend.
+    local fresh=true
+    phase_done frontend && fresh=false
+    if [[ "$with_demo" == "true" && "$fresh" != "true" ]]; then
+        log_warn "--with-demo-data is ignored: this is not a fresh install."
+        log_warn "To seed an existing server with no real users: sentinel-ops seed demo"
+        with_demo=false
+    fi
 
     if installation_exists && phase_done frontend; then
         log_warn "An installation already exists at ${INSTALL_DIR}."
@@ -338,5 +364,16 @@ cmd_install() {
     fi
 
     _install_summary
+
+    # After the summary, so the one-time password is the last thing shown. A
+    # failed seed leaves a working, empty install, not a failed one.
+    if [[ "$with_demo" == "true" ]]; then
+        phase_begin "Demo data"
+        if seed_demo_run "$SEED_DEMO_DEFAULT_DEVICES" "$SEED_DEMO_DEFAULT_ADMIN"; then
+            phase_end
+        else
+            log_warn "The install is complete but has no demo data. Retry with: sentinel-ops seed demo"
+        fi
+    fi
     return 0
 }
