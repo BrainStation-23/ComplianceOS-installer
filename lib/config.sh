@@ -158,6 +158,9 @@ AUTO_UPDATE_CALENDAR="hourly"
 # An auto-update is skipped while less than this many GiB are free where it
 # would write (lib/disk.sh); 0 turns the check off.
 AUTO_UPDATE_MIN_FREE_GB="5"
+# The frontend image is not built while less than this many GiB of memory (RAM
+# and swap together) are free (lib/frontend.sh); 0 turns the check off.
+BUILD_MIN_MEMORY_GB="4.5"
 # Branch of the installer repository `sentinel-ops self-update` pulls from
 # (lib/selfupdate.sh). SENTINEL_OPS_INSTALLER_BRANCH overrides it per run.
 INSTALLER_BRANCH="main"
@@ -219,6 +222,7 @@ config_load() {
                RESTIC_OFFSITE_ENABLED RESTIC_OFFSITE_REPOSITORY \
                RESTIC_OFFSITE_KEEP_DAILY RESTIC_OFFSITE_KEEP_WEEKLY RESTIC_OFFSITE_KEEP_MONTHLY \
                AUTO_UPDATE_ENABLED AUTO_UPDATE_CALENDAR AUTO_UPDATE_MIN_FREE_GB \
+               BUILD_MIN_MEMORY_GB \
                INSTALLER_BRANCH; do
         val="$(env_get "$CONFIG_FILE" "$key" || true)"
         [[ -n "$val" ]] && printf -v "$key" '%s' "$val"
@@ -343,6 +347,7 @@ config_save() {
         printf 'AUTO_UPDATE_ENABLED=%s\n'   "$AUTO_UPDATE_ENABLED"
         printf 'AUTO_UPDATE_CALENDAR=%s\n'  "$AUTO_UPDATE_CALENDAR"
         printf 'AUTO_UPDATE_MIN_FREE_GB=%s\n' "$AUTO_UPDATE_MIN_FREE_GB"
+        printf 'BUILD_MIN_MEMORY_GB=%s\n'   "$BUILD_MIN_MEMORY_GB"
         printf 'INSTALLER_BRANCH=%s\n'      "$INSTALLER_BRANCH"
     } >"$tmp"
     cat "$tmp" >"$CONFIG_FILE"

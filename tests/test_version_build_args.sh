@@ -37,6 +37,8 @@ BUILD_ARGS="${T}/build-args"
 
 frontend_provision_build_files() { :; }
 frontend_registry_preflight() { :; }
+# The host's own memory must not decide the result; see test_build_memory.sh.
+frontend_memory_preflight() { :; }
 docker() { [[ "$1" == "build" ]] && printf '%s\n' "$@" >"$BUILD_ARGS"; return 0; }
 
 g() { git -C "$APP_DIR" -c user.name=t -c user.email=t@t -c core.autocrlf=false -c tag.gpgSign=false -c commit.gpgSign=false "$@"; }

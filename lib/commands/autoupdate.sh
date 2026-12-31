@@ -158,13 +158,31 @@ _autoupdate_run_cycle() {
         return 0
     fi
 
+    # Low memory passes too: wait, as with the disk. Checked under the lock, so
+    # that another update's build is not mistaken for a shortage.
+    if ! short="$(frontend_memory_for_build)"; then
+        log_error "Not updating to ${remote:0:7}: ${short} (BUILD_MIN_MEMORY_GB=${BUILD_MIN_MEMORY_GB}). Checking again next cycle."
+        frontend_memory_help
+        _autoupdate_record "skipped: low memory (${short})"
+        return 1
+    fi
+
     log_info "New commit on ${APP_BRANCH}: ${deployed:0:7} -> ${remote:0:7}. Updating."
     # A subshell, because cmd_update_app exits through die() on failure and the
     # outcome still has to be recorded. It inherits the lock.
-    if ( cmd_update_app ); then
+    local rc=0
+    ( cmd_update_app ) || rc=$?
+    if (( rc == 0 )); then
         state_set AUTO_UPDATE_LAST_UPDATE_AT "$(date -Is 2>/dev/null || date)"
         _autoupdate_record "updated ${deployed:0:7} -> ${remote:0:7}"
         return 0
+    fi
+
+    # Memory ran short between the check above and the build. Nothing was built,
+    # so nothing is held.
+    if (( rc == FRONTEND_RC_LOW_MEMORY )); then
+        _autoupdate_record "skipped: low memory when the build was due"
+        return 1
     fi
 
     # Retrying the same commit every cycle would rebuild a broken image (and

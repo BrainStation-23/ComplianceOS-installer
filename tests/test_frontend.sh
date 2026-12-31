@@ -26,6 +26,8 @@ APP_DIR="$T"; APP_PORT=3000; APP_IMAGE_NAME="sentinel-ops"; SO_LOG_FILE=""
 SO_BUILD_RETRY_DELAY=0
 repo_short_commit() { printf 'abc1234'; }
 frontend_provision_build_files() { :; }
+# The host's own memory must not decide the result; see test_build_memory.sh.
+frontend_memory_preflight() { :; }
 sleep() { :; }
 
 # --- Failure classification ----------------------------------------------------

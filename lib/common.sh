@@ -136,6 +136,15 @@ is_network_error() {
     grep -qiE 'i/o timeout|no such host|temporary failure in name resolution|server misbehaving|TLS handshake timeout|connection reset by peer|connection refused|network is unreachable|context deadline exceeded|failed to fetch anonymous token|failed to do request' <<<"$1"
 }
 
+# True when a build's output says it ran out of memory: 137 is the kernel's OOM
+# killer, 134 is Node's own heap limit. On any failure BuildKit also prints the
+# source of the failing RUN, and the app's Dockerfile has its own out-of-memory
+# message in there, so the patterns only match text a real shortage produces.
+# is_memory_error <text>
+is_memory_error() {
+    grep -qiE 'code:? (134|137)([^0-9]|$)|ran out of memory \(exit 13[47]\)|FATAL ERROR:.*heap out of memory|cannot allocate memory' <<<"$1"
+}
+
 # Retry a command with a fixed delay: retry <attempts> <delay> <cmd...>
 retry() {
     local attempts="$1" delay="$2"; shift 2
