@@ -107,7 +107,14 @@ cmd_update_app() {
     # The image is built before anything is changed in the database, so a build
     # failure costs nothing and the running deployment is untouched.
     phase_begin "Building the frontend image"
-    frontend_build_image || die "Frontend build failed. The running deployment was not modified."
+    local build_rc=0
+    frontend_build_image || build_rc=$?
+    if (( build_rc == FRONTEND_RC_LOW_MEMORY )); then
+        # Its own exit code, so that auto-update does not hold the commit.
+        log_error "The running deployment was not modified."
+        exit "$FRONTEND_RC_LOW_MEMORY"
+    fi
+    (( build_rc == 0 )) || die "Frontend build failed. The running deployment was not modified."
     phase_end
 
     phase_begin "Database migrations"

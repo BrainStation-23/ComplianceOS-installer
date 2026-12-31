@@ -169,12 +169,85 @@ frontend_registry_preflight() {
     return 1
 }
 
+# Non-secret config, persisted in installer.env.
+BUILD_MIN_MEMORY_GB="4.5"
+
+# What frontend_build_image returns when it did not start for lack of memory.
+# That passes, unlike a broken commit, so auto-update tries again (EX_TEMPFAIL).
+FRONTEND_RC_LOW_MEMORY=75
+
+# BUILD_MIN_MEMORY_GB in bytes; 0 turns the check off.
+frontend_min_memory_bytes() {
+    local gb="$BUILD_MIN_MEMORY_GB"
+    if [[ ! "$gb" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        log_warn "BUILD_MIN_MEMORY_GB='${gb}' is not a number of GB; using 4.5." >&2
+        gb="4.5"
+    fi
+    LC_ALL=C awk -v gb="$gb" 'BEGIN { printf "%.0f", gb * 1073741824 }'
+}
+
+# Bytes of memory a build could use: available RAM plus free swap. Nothing when
+# meminfo cannot be read. frontend_available_memory_bytes [meminfo-file]
+# shellcheck disable=SC2120  # only the tests pass a file
+frontend_available_memory_bytes() {
+    LC_ALL=C awk '
+        /^MemAvailable:/ { ram = $2; found = 1 }
+        /^SwapFree:/     { swap = $2 }
+        END { if (found) printf "%.0f", (ram + swap) * 1024 }
+    ' "${1:-/proc/meminfo}" 2>/dev/null || true
+}
+
+# True when there is enough memory to build. When there is not, prints how much
+# is free and how much is needed. Unreadable memory does not block a build.
+frontend_memory_for_build() {
+    local want free
+    want="$(frontend_min_memory_bytes)"
+    (( want > 0 )) || return 0
+    free="$(frontend_available_memory_bytes)"
+    [[ -n "$free" ]] || return 0
+    (( free < want )) || return 0
+    printf '%s of memory free (RAM and swap), %s needed' \
+        "$(human_bytes "$free")" "$(human_bytes "$want")"
+    return 1
+}
+
+# How to give the build more memory. 4 GiB of swap covers the default minimum
+# on a server with some RAM left. A swap file from an earlier run of these
+# commands is in use, so the next one gets another name.
+frontend_memory_help() {
+    local file="/swapfile-sentinel-ops" n=2
+    while [[ -e "$file" ]]; do
+        file="/swapfile-sentinel-ops-${n}"
+        n=$(( n + 1 ))
+    done
+    log_error "Add RAM to this server, or add a 4 GB swap file (needs 4 GB of free disk):"
+    log_error "  sudo dd if=/dev/zero of=${file} bs=1M count=4096"
+    log_error "  sudo chmod 600 ${file}"
+    log_error "  sudo mkswap ${file}"
+    log_error "  sudo swapon ${file}"
+    log_error "  echo '${file} none swap sw 0 0' | sudo tee -a /etc/fstab"
+}
+
+# Refuse to start a build this host has no memory for: the kernel would kill
+# it, or something else on the server, part way through.
+frontend_memory_preflight() {
+    local short
+    short="$(frontend_memory_for_build)" && return 0
+    log_error "Not enough memory to build the frontend image: ${short}."
+    frontend_memory_help
+    log_error "Then run the same command again. To change or turn off (0) this check,"
+    log_error "set BUILD_MIN_MEMORY_GB in ${CONFIG_FILE:-installer.env}."
+    return 1
+}
+
 # Build the production image, tagged with the Git SHA so a previous image is
 # always available to roll back to.
 #
 # A build that fails on a DNS or network error is retried: those are usually
 # brief, and a failed auto-update holds its commit until the branch moves on.
 # Any other failure is a real build error and is not retried.
+#
+# Returns FRONTEND_RC_LOW_MEMORY when there is too little memory to start.
 frontend_build_image() {
     local tag latest attempt=1 attempts=3 version commit build_date
     local delay="${SO_BUILD_RETRY_DELAY:-15}"
@@ -184,6 +257,7 @@ frontend_build_image() {
     commit="$(repo_short_commit)"
     build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+    frontend_memory_preflight || return "$FRONTEND_RC_LOW_MEMORY"
     frontend_provision_build_files || return 1
     frontend_registry_preflight || return 1
 
@@ -200,6 +274,11 @@ frontend_build_image() {
             -t "$tag" -t "$latest" \
             -f "${APP_DIR}/Dockerfile" \
             "$APP_DIR"; do
+        if is_memory_error "$SO_LAST_OUTPUT"; then
+            log_error "The build ran out of memory."
+            frontend_memory_help
+            return 1
+        fi
         if ! is_network_error "$SO_LAST_OUTPUT"; then
             return 1
         fi
