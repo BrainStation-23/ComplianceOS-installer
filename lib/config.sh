@@ -99,6 +99,9 @@ MDM_PROXY_CERT_SOURCE="files"
 MDM_PROXY_DOMAIN=""
 MDM_PROXY_ACME_EMAIL=""
 MDM_PROXY_CERTBOT_IMAGE="certbot/dns-cloudflare:v5.8.0"
+# Origins allowed to call the Supabase gateway from a browser, besides the
+# application's own (lib/cors.sh). Comma-separated.
+CORS_EXTRA_ORIGINS=""
 # Supabase Storage's global upload limit in bytes (lib/storage.sh). Upstream
 # ships 50 MiB; the application's installer bucket allows 4 GiB.
 STORAGE_FILE_SIZE_LIMIT="4294967296"
@@ -211,7 +214,7 @@ config_load() {
                MDM_PROXY_CERT_FILE MDM_PROXY_KEY_FILE MDM_PROXY_IMAGE \
                MDM_PROXY_CERT_SOURCE MDM_PROXY_DOMAIN MDM_PROXY_ACME_EMAIL \
                MDM_PROXY_CERTBOT_IMAGE \
-               STORAGE_FILE_SIZE_LIMIT IMAGE_CLEANUP_ENABLED IMAGE_BUILD_CACHE_MAX_AGE \
+               CORS_EXTRA_ORIGINS STORAGE_FILE_SIZE_LIMIT IMAGE_CLEANUP_ENABLED IMAGE_BUILD_CACHE_MAX_AGE \
                BACKUP_RETENTION_COUNT BACKUP_RETENTION_MAX_GB LOG_RETENTION_DAYS \
                BACKUP_EXCLUDE_DATA BACKUP_INCLUDE_LOG_DATA \
                CONTAINER_LOG_MAX_SIZE CONTAINER_LOG_MAX_FILES \
@@ -311,6 +314,9 @@ config_save() {
         printf 'MDM_PROXY_CERTBOT_IMAGE=%s\n\n' "$MDM_PROXY_CERTBOT_IMAGE"
         printf '# Storage upload limit in bytes - see wiki: Reverse-Proxy\n'
         printf 'STORAGE_FILE_SIZE_LIMIT=%s\n\n' "$STORAGE_FILE_SIZE_LIMIT"
+        printf '# More origins the Supabase API accepts from browsers, comma-separated,\n'
+        printf '# besides SITE_URL and SUPABASE_PUBLIC_URL. Apply: sentinel-ops repair apply\n'
+        printf 'CORS_EXTRA_ORIGINS=%s\n\n' "$CORS_EXTRA_ORIGINS"
         printf '# Docker image cleanup after updates - see wiki: Disk-Space\n'
         printf 'IMAGE_CLEANUP_ENABLED=%s\n'     "$IMAGE_CLEANUP_ENABLED"
         printf 'IMAGE_BUILD_CACHE_MAX_AGE=%s\n\n' "$IMAGE_BUILD_CACHE_MAX_AGE"
