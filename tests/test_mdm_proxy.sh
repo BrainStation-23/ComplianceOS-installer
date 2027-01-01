@@ -5,8 +5,8 @@
 #
 # The generated Caddyfile was also run in caddy:2.11.7-alpine against an echo
 # server: it requests a client certificate, forwards it as base64 DER with
-# the secret, overwrites both headers when a client sends them, and answers
-# 404 off the MDM paths.
+# the secret, overwrites those headers and the client address when a client
+# sends them, and answers 404 off the MDM paths.
 set -uo pipefail
 
 ROOT="${1:-$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -54,6 +54,8 @@ check "the certificate as base64 DER" "1" \
     "$(grep -c 'header_up X-Client-Cert {http.request.tls.client.certificate_der_base64}' <<<"$CF")"
 check "the secret from the environment, not the file" "1" \
     "$(grep -c 'header_up X-MDM-Proxy-Secret {\$MDM_PROXY_SECRET}' <<<"$CF")"
+check "the real client address (#55)" "1" \
+    "$(grep -c 'header_up X-Sentinel-Client-IP {http.request.remote.host}' <<<"$CF")"
 MDM_CLIENT_CERT_HEADER="X-SSL-Cert"; MDM_PROXY_SECRET_HEADER="X-Proxy-Token"
 CF="$(mdm_proxy_caddyfile)"
 check "header names follow the overrides" "2" "$(grep -cE 'header_up (X-SSL-Cert|X-Proxy-Token) ' <<<"$CF")"

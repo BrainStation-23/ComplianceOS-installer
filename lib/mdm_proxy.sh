@@ -96,6 +96,11 @@ mdm_proxy_acme_renew() {
 # is a 404 here (sentinel-ops#638: the enrollment endpoints moved to 443).
 MDM_PROXY_PATHS="/ManagementServer/MDM.svc"
 
+# The client's address, for the app's audit records and limits. This proxy is
+# the edge for check-ins, so it replaces whatever the client sent. The name is
+# fixed: AUTH_RATE_LIMIT_HEADER renames the header gotrue reads, not this one.
+MDM_PROXY_CLIENT_IP_HEADER="X-Sentinel-Client-IP"
+
 # The Caddyfile, printed. Pure: the secret stays in the container's
 # environment ({$MDM_PROXY_SECRET}), never in the file.
 mdm_proxy_caddyfile() {
@@ -119,6 +124,7 @@ mdm_proxy_caddyfile() {
 		reverse_proxy ${APP_CONTAINER_NAME}:${APP_PORT} {
 			header_up ${cert_header} {http.request.tls.client.certificate_der_base64}
 			header_up ${secret_header} {\$MDM_PROXY_SECRET}
+			header_up ${MDM_PROXY_CLIENT_IP_HEADER} {http.request.remote.host}
 		}
 	}
 	handle {
