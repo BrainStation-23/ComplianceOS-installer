@@ -141,6 +141,16 @@ _repair_apply() {
         log_ok "Re-applied the storage upload limit ($(human_bytes "$(storage_file_size_limit)"))"
     fi
 
+    # An installation that predates the origin list, a reset COMPOSE_FILE or a
+    # hand-edited CORS_EXTRA_ORIGINS. Only the gateway reads it.
+    local before_cors restart_gateway="false"
+    before_cors="$(_cors_fingerprint)"
+    cors_apply_config || log_warn "The gateway's allowed origins could not be re-applied."
+    if [[ "$before_cors" != "$(_cors_fingerprint)" ]]; then
+        restart_gateway="true"
+        log_ok "Re-applied the gateway's allowed origins"
+    fi
+
     # Where Logflare stores its logs: a reset COMPOSE_FILE drops the backend
     # overlay and silently sends the logs back to this server. Only while
     # Logflare is on - the overlay cannot be listed without upstream's.
@@ -202,6 +212,13 @@ _repair_apply() {
                 log_warn "Could not restart storage automatically; restart Supabase manually: sentinel-ops update supabase"
             fi
         fi
+        if [[ "$restart_gateway" == "true" ]]; then
+            if cors_restart; then
+                log_ok "Gateway restarted with the new allowed origins"
+            else
+                log_warn "Could not restart the gateway automatically; restart Supabase manually: sentinel-ops update supabase"
+            fi
+        fi
         if [[ "$restart_db" == "true" ]]; then
             log_info "Recreating Postgres and PostgREST with the new sizing (Postgres restarts once)..."
             if db_tuning_restart && supabase_health_check 180; then
@@ -213,7 +230,7 @@ _repair_apply() {
     fi
 
     if [[ "$changed" != "true" ]]; then
-        [[ "$restart_storage" == "true" || "$restart_stack" == "true" || "$restart_db" == "true" ]] || log_info "Nothing to restart."
+        [[ "$restart_storage" == "true" || "$restart_stack" == "true" || "$restart_db" == "true" || "$restart_gateway" == "true" ]] || log_info "Nothing to restart."
         return 0
     fi
 

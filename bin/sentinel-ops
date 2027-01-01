@@ -47,7 +47,7 @@ SO_ASSETS_DIR="${SO_ROOT}/assets"
 # alongside the installer.
 SO_SOURCE_DIR="$SO_ROOT"
 
-for _lib in common os prereqs config supabase logflare azure hardening smtp storage container_logs tuning firewall repo frontend mdm_proxy images disk disk_report database backup restic selfinstall repair menu; do
+for _lib in common os prereqs config supabase cors logflare azure hardening smtp storage container_logs tuning firewall repo frontend mdm_proxy images disk disk_report database backup restic selfinstall repair menu; do
     # shellcheck source=/dev/null
     source "${SO_LIB_DIR}/${_lib}.sh"
 done

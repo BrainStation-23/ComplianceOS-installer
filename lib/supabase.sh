@@ -372,6 +372,9 @@ supabase_apply_config() {
         fi
     fi
 
+    # The gateway allows the application's origin only, so it follows SITE_URL.
+    cors_apply_config || log_warn "Could not limit the gateway to the application's origin."
+
     chmod 600 "$env_file" 2>/dev/null || true
     log_ok "Supabase configuration applied"
     return 0
